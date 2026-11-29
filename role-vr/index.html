@@ -9,10 +9,12 @@
 header,footer{position:fixed;left:0;right:0;display:flex;gap:.55rem;align-items:center;padding:1rem max(1rem,env(safe-area-inset-left));flex-wrap:wrap}header{top:0;justify-content:space-between}footer{bottom:0;padding-bottom:max(.85rem,env(safe-area-inset-bottom));justify-content:center}header small{color:#f1ce8b}h1{font-size:clamp(1rem,4.5vw,1.65rem);margin:.15rem 0;line-height:1.25}#progress{font-weight:bold;text-shadow:0 1px 3px black}.pin{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;box-shadow:0 2px 22px #1e120c;border:2px solid #fff0c7;font-weight:700}.pin.found{background:#334431}.modal{width:min(92vw,34rem);max-height:88vh;overflow:auto;background:#201c13f5;color:#fff2d5;border:1px solid #d0aa71;border-radius:16px;padding:clamp(1rem,5vw,2rem);box-shadow:0 18px 100px #0008}.modal::backdrop{background:#1b150db0}.modal h2{font-size:clamp(1.3rem,5vw,2rem);margin:.35rem 0 .8rem}.modal p{line-height:1.65;margin:.5rem 0 1rem}.actions{display:flex;flex-wrap:wrap;gap:.55rem}.tag{color:#e4ba75;font-weight:650}.hint{font-size:.9rem;color:#e3d4b5}[hidden]{display:none!important}
 @media(max-height:430px){header,footer{padding:.4rem .55rem}.modal{padding:.8rem}button{padding:.42rem .7rem}}
 .scene canvas.loading{opacity:0}.pin{font-size:clamp(.78rem,2.8vw,1rem)}
+#artStatus{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#292216;color:#fff3da;padding:.6rem 1rem;border-radius:.6rem}
 </style>
 <main class="scene" id="scene">
   <canvas class="loading" id="view" aria-label="糖廠工場全景"></canvas>
   <div id="pins"></div>
+  <span id="artStatus" role="status" hidden>場景載入中…</span>
 </main>
 <div class="shade"></div>
 <header><div><small>糖的多重宇宙 · 角色議事庭</small><h1 id="sceneTitle">新機器試車的那一天</h1></div><span id="progress" aria-live="polite">線索 0 / 4</span></header>
@@ -294,15 +296,20 @@ function initialize() {
   gl.uniform1i(uniform.card,1);
 }
 let currentPicture;
+let pictureReady = false;
 function loadArt(key) {
   const picture = new Image();
   currentPicture = picture;
   artReady = false;
   get("xr").hidden = true;
   canvas.classList.add("loading");
-  scene.style.backgroundImage = "";
+  pictureReady = false;
+  get("artStatus").hidden = false;
+  scene.style.backgroundImage = "none";
   picture.onload = () => {
     if (picture !== currentPicture) return;
+    pictureReady = true;
+    get("artStatus").hidden = true;
     scene.style.backgroundImage = `url("${picture.src}")`;
     if (program) {
       gl.activeTexture(gl.TEXTURE0);
@@ -317,6 +324,7 @@ function loadArt(key) {
   };
   picture.onerror = () => {
     if (picture !== currentPicture) return;
+    get("artStatus").hidden = true;
     show("場景圖片載入失敗","可以再載入一次，也可以先查看這個角色的線索。",[
       ["重新載入圖片",() => loadRole(key)],["查看線索",openClues],["換角色",chooseRole]
     ]);
@@ -360,7 +368,7 @@ function flatFrame() {
     const x = dot(item.dir,rotation.slice(0,3))*horizontal/z;
     const y = dot(item.dir,rotation.slice(3,6))*vertical/z;
     const pin = item.pin;
-    pin.hidden = !active || z<=0 || Math.abs(x)>.88 || Math.abs(y)>.84;
+    pin.hidden = !active || !pictureReady || z<=0 || Math.abs(x)>.88 || Math.abs(y)>.84;
     if (!pin.hidden) {
       pin.style.left = (50+50*x)+"%";
       pin.style.top = (50-50*y)+"%";
