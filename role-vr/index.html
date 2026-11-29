@@ -32,7 +32,7 @@ header,footer{position:fixed;left:0;right:0;display:flex;gap:.55rem;align-items:
   <p id="hint" class="hint" hidden></p>
   <div id="actions" class="actions"></div>
 </dialog>
-<script src="roles.js"></script>
+<script src="roles.js?v=2"></script>
 <script>
 "use strict";
 const get = id => document.getElementById(id);
@@ -185,7 +185,7 @@ get("home").onclick = () => { resetView(); schedule(); canvas.focus(); };
 get("clues").onclick = openClues;
 get("finish").onclick = finish;
 function intro() {
-  show(role.title,role.intro,[
+  show("先認識你的角色",role.intro,[
     ["進入場景",() => { prepareAudio(); active = true; panel.close(); canvas.focus(); schedule(); }],
     ["換角色",chooseRole]
   ],{tag:role.name,hint:"拖曳畫面或使用方向鍵，找出四條線索。人物和對話是課堂模擬。"});
@@ -394,13 +394,13 @@ function writeCard(title,body,footer) {
   ink.font = "bold 58px system-ui, sans-serif";
   ink.fillText(title,67,122);
   ink.fillStyle = "#fff2d7";
-  ink.font = "43px system-ui, sans-serif";
+  ink.font = "38px system-ui, sans-serif";
   let line = "";
   let row = 226;
   for (const char of body) {
     if (ink.measureText(line+char).width > 890) {
       ink.fillText(line,67,row);
-      row += 65;
+      row += 58;
       line = "";
     }
     line += char;
@@ -431,7 +431,7 @@ function closeHeadsetCard() {
 function revealHeadset(item) {
   encounter(item);
   const next = `線索 ${seen.size} / ${items.length} · ${seen.size === items.length ? "即將進入議事前提問" : "繼續找其他金色光點"}`;
-  headsetCard(item.title,item.body,next,"clue",12000);
+  headsetCard(item.title,item.body,next,"clue",18000);
 }
 async function checkHeadset(picture) {
   const xr = navigator.xr;
@@ -468,7 +468,7 @@ get("xr").onclick = async () => {
       if (card && performance.now()-card.since>700) closeHeadsetCard();
       else if (!card && target) revealHeadset(target);
     });
-    headsetCard(role.name,"轉頭找四個金色光點。對準光點約一秒，就能打開線索。","按控制器扳機或等候，開始找線索。","intro",10000);
+    headsetCard(role.name,role.intro,"開始後對準金色光點一秒，就能打開線索。","intro",17000);
     function frame(now,xrFrame) {
       if (!session) return;
       current.requestAnimationFrame(frame);
