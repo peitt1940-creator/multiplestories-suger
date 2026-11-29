@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>角色議事庭｜新機器試車的那一天</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,"PingFang TC",sans-serif;color:#fff3da;background:#191b14}
+*{box-sizing:border-box}body{margin:0}button{font:inherit;cursor:pointer;border:1px solid #cfaf72;border-radius:10px;padding:.64rem .95rem;color:#fff4db;background:#2d2a1e}button:focus-visible{outline:3px solid white;outline-offset:3px}.gold{background:#e8c481;color:#251b0d;font-weight:750}.scene{position:fixed;inset:0;overflow:hidden;background:#443629 url('worker.jpg') center/cover;touch-action:none}.scene canvas{display:block;width:100%;height:100%;cursor:grab}.scene canvas:active{cursor:grabbing}.shade{position:fixed;inset:0;pointer-events:none;background:linear-gradient(#140f08bf,transparent 30%,transparent 62%,#140f08d9)}
+header,footer{position:fixed;left:0;right:0;display:flex;gap:.55rem;align-items:center;padding:1rem max(1rem,env(safe-area-inset-left));flex-wrap:wrap}header{top:0;justify-content:space-between}footer{bottom:0;padding-bottom:max(.85rem,env(safe-area-inset-bottom));justify-content:center}header small{color:#f1ce8b}h1{font-size:clamp(1rem,4.5vw,1.65rem);margin:.15rem 0;line-height:1.25}#progress{font-weight:bold;text-shadow:0 1px 3px black}.pin{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;box-shadow:0 2px 22px #1e120c;border:2px solid #fff0c7;font-weight:700}.pin.found{background:#334431}.modal{width:min(92vw,34rem);max-height:88vh;overflow:auto;background:#201c13f5;color:#fff2d5;border:1px solid #d0aa71;border-radius:16px;padding:clamp(1rem,5vw,2rem);box-shadow:0 18px 100px #0008}.modal::backdrop{background:#1b150db0}.modal h2{font-size:clamp(1.3rem,5vw,2rem);margin:.35rem 0 .8rem}.modal p{line-height:1.65;margin:.5rem 0 1rem}.actions{display:flex;flex-wrap:wrap;gap:.55rem}.tag{color:#e4ba75;font-weight:650}.hint{font-size:.9rem;color:#e3d4b5}[hidden]{display:none!important}
+@media(max-height:430px){header,footer{padding:.4rem .55rem}.modal{padding:.8rem}button{padding:.42rem .7rem}}
+.scene canvas.loading{opacity:0}.pin{font-size:clamp(.78rem,2.8vw,1rem)}
+</style>
+<main class="scene" id="scene">
+  <canvas class="loading" id="view" aria-label="糖廠工場全景"></canvas>
+  <div id="pins"></div>
+</main>
+<div class="shade"></div>
+<header><div><small>糖的多重宇宙 · 角色議事庭</small><h1 id="sceneTitle">新機器試車的那一天</h1></div><span id="progress" aria-live="polite">線索 0 / 4</span></header>
+<footer>
+  <button id="roles" type="button">換角色</button>
+  <button id="home" type="button">回到正前方</button>
+  <button id="clues" type="button">查看線索</button>
+  <button id="finish" class="gold" type="button" hidden>帶著問題去議事</button>
+  <button id="xr" type="button" hidden>戴上頭盔</button>
+</footer>
+<dialog id="panel" class="modal" aria-labelledby="panelTitle">
+  <div id="tag" class="tag"></div>
+  <h2 id="panelTitle"></h2>
+  <p id="body"></p>
+  <p id="hint" class="hint" hidden></p>
+  <div id="actions" class="actions"></div>
+</dialog>
+<script src="roles.js"></script>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const scene = get("scene");
+const canvas = get("view");
+const panel = get("panel");
+let role, items = [];
+const endingTitle = "帶著問題去議事";
+const speakingPrompt = "我留意到＿＿。我最想先問＿＿，因為＿＿。";
+const seen = new Set();
+let yaw = 0;
+let pitch = 0;
+let active = false;
+let audio;
+let latestSize = [];
+let renderRequest = 0;
+let session;
+let card;
+let target = null;
+let targetSince = 0;
+const radians = Math.PI / 180;
+const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
+const direction = (angle, rise) => [
+  Math.cos(rise) * Math.sin(angle), Math.sin(rise), -Math.cos(rise) * Math.cos(angle)
+];
+const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const basis = (angle, rise) => {
+  const a = Math.sin(angle), b = Math.cos(angle);
+  const c = Math.sin(rise), d = Math.cos(rise);
+  return [b,0,a, -a*c,d,b*c, -a*d,-c,b*d];
+};
+function chooseRole() {
+  show("新機器試車的那一天","同一天，四個人各有一件放在心上的事。選一個角色，看看他遇到了什麼。",
+    Object.entries(roles).map(([key,info]) => [info.name,() => loadRole(key)]),
+    {hint:"選擇角色後，找出四條線索，再帶一個問題回到議事庭。"});
+}
+function resetView() {
+  yaw = role?.startYaw ?? 0;
+  pitch = role?.startPitch ?? 0;
+}
+function loadRole(key) {
+  role = roles[key];
+  items = role.items.map(item => {
+    const pin = document.createElement("button");
+    pin.type = "button";
+    pin.className = "pin";
+    pin.hidden = true;
+    pin.textContent = item.label;
+    const clue = {...item,pin,dir:direction(item.yaw,item.pitch)};
+    pin.addEventListener("click",() => reveal(clue));
+    return clue;
+  });
+  get("pins").replaceChildren(...items.map(item => item.pin));
+  const url = new URL(location.href);
+  url.searchParams.set("role",key);
+  history.replaceState(null,"",url);
+  get("sceneTitle").textContent = role.title;
+  active = false;
+  resetView();
+  seen.clear();
+  refreshProgress();
+  loadArt(key);
+  intro();
+}
+function show(title, body, actions, options = {}) {
+  get("tag").textContent = options.tag || "事件一 · 引入機器";
+  get("panelTitle").textContent = title;
+  get("body").textContent = body;
+  get("hint").hidden = !options.hint;
+  get("hint").textContent = options.hint || "";
+  get("actions").replaceChildren(...actions.map(([label, handler], index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (!index) button.className = "gold";
+    button.addEventListener("click",handler);
+    return button;
+  }));
+  if (!panel.open) panel.showModal();
+}
+function refreshProgress() {
+  get("progress").textContent = `線索 ${seen.size} / ${items.length}`;
+  get("finish").hidden = seen.size !== items.length;
+  for (const item of items) item.pin.classList.toggle("found",seen.has(item.id));
+}
+function encounter(item) {
+  seen.add(item.id);
+  refreshProgress();
+  if (item.sound) playMachine();
+}
+function reveal(item) {
+  encounter(item);
+  show(item.title,item.body,[["回到場景",() => panel.close()]],{
+    hint:item.sound ? "聲音模擬：滾輪由慢到快，伴著短短的金屬撞擊聲。" : ""
+  });
+}
+function reset() {
+  seen.clear();
+  resetView();
+  refreshProgress();
+  panel.close();
+  schedule();
+}
+function finish() {
+  show(endingTitle,role.ending,[["換角色",chooseRole],["回到場景",() => panel.close()],["重新體驗",reset]],{hint:speakingPrompt});
+}
+function openClues() {
+  show("找出四條線索","轉身找場景中的線索。你也可以直接點選想看的線索。",[
+    ...items.map(item => [item.label + (seen.has(item.id) ? " ✓" : ""),() => reveal(item)]),
+    ["回到場景",() => panel.close()]
+  ]);
+}
+function prepareAudio() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (Audio && !audio) {
+    try { audio = new Audio(); } catch {}
+  }
+  if (audio?.state === "suspended") audio.resume().catch(() => {});
+}
+function playMachine() {
+  prepareAudio();
+  if (!audio) return;
+  const start = audio.currentTime;
+  const bed = audio.createOscillator();
+  const level = audio.createGain();
+  bed.type = "triangle";
+  bed.frequency.setValueAtTime(36,start);
+  bed.frequency.exponentialRampToValueAtTime(74,start+2.9);
+  level.gain.setValueAtTime(0.001,start);
+  level.gain.exponentialRampToValueAtTime(.17,start+.4);
+  level.gain.exponentialRampToValueAtTime(.001,start+3.3);
+  bed.connect(level).connect(audio.destination);
+  bed.start(start);
+  bed.stop(start+3.4);
+  for (let i=0;i<11;i++) {
+    const time = start+.14+3.1*(1-Math.pow(1-i/12,1.55));
+    const strike = audio.createOscillator();
+    const envelope = audio.createGain();
+    strike.type = "triangle";
+    strike.frequency.setValueAtTime(i%2 ? 194 : 139,time);
+    envelope.gain.setValueAtTime(.1,time);
+    envelope.gain.exponentialRampToValueAtTime(.001,time+.09);
+    strike.connect(envelope).connect(audio.destination);
+    strike.start(time);
+    strike.stop(time+.10);
+  }
+}
+get("roles").onclick = chooseRole;
+get("home").onclick = () => { resetView(); schedule(); canvas.focus(); };
+get("clues").onclick = openClues;
+get("finish").onclick = finish;
+function intro() {
+  show(role.title,role.intro,[
+    ["進入場景",() => { prepareAudio(); active = true; panel.close(); canvas.focus(); schedule(); }],
+    ["換角色",chooseRole]
+  ],{tag:role.name,hint:"拖曳畫面或使用方向鍵，找出四條線索。人物和對話是課堂模擬。"});
+}
+panel.addEventListener("cancel",event => { if (!active) event.preventDefault(); });
+canvas.tabIndex = 0;
+let drag;
+canvas.addEventListener("pointerdown",event => {
+  drag = [event.clientX,event.clientY];
+  canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener("pointermove",event => {
+  if (!drag) return;
+  yaw -= (event.clientX-drag[0])*.004;
+  pitch = clamp(pitch+(event.clientY-drag[1])*.004,-1.38,1.38);
+  drag = [event.clientX,event.clientY];
+  schedule();
+});
+for (const event of ["pointerup","pointercancel","lostpointercapture"]) {
+  canvas.addEventListener(event,() => { drag = null; });
+}
+canvas.addEventListener("keydown",event => {
+  const arrows = {ArrowLeft:[-.13,0],ArrowRight:[.13,0],ArrowUp:[0,.13],ArrowDown:[0,-.13]};
+  const move = arrows[event.key];
+  if (!move) return;
+  event.preventDefault();
+  yaw += move[0];
+  pitch = clamp(pitch+move[1],-1.38,1.38);
+  schedule();
+});
+const gl = canvas.getContext("webgl",{alpha:false,xrCompatible:true});
+let program, photo, labelTexture, uniform, artReady;
+function texture() {
+  const result = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,result);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([45,34,24,255]));
+  return result;
+}
+function shader(type,source) {
+  const result = gl.createShader(type);
+  gl.shaderSource(result,source);
+  gl.compileShader(result);
+  if (!gl.getShaderParameter(result,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(result));
+  return result;
+}
+function initialize() {
+  program = gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,`
+    attribute vec2 a; varying vec2 xy;
+    void main(){xy=a;gl_Position=vec4(a,0.,1.);}
+  `));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`
+    precision mediump float;
+    varying vec2 xy;
+    uniform sampler2D photo, card;
+    uniform mat3 rotation;
+    uniform vec4 lens;
+    uniform vec3 markers[4];
+    uniform vec4 enabled;
+    uniform float immersive, showCard, dwell;
+    void main() {
+      vec2 p=(xy+lens.zw)/lens.xy;
+      vec3 direction=normalize(rotation*vec3(p,-1.));
+      vec2 uv=vec2(.5+atan(direction.x,-direction.z)/6.2831853,.5-asin(clamp(direction.y,-1.,1.))/3.14159265);
+      vec3 color=texture2D(photo,uv).rgb;
+      if(immersive>.5){
+        float m=0.;
+        for(int i=0;i<4;i++) m=max(m,dot(direction,markers[i])*enabled[i]);
+        float pin=smoothstep(.9977,.9985,m);
+        float fill=smoothstep(.9987,.9994,m);
+        color=mix(color,vec3(1.,.85,.56),pin);
+        color=mix(color,vec3(.33,.21,.10),fill);
+        if(showCard>.5){
+          vec2 c=vec2(p.x/1.13+.5,.5-p.y/.64);
+          if(c.x>0.&&c.x<1.&&c.y>0.&&c.y<1.){
+            vec4 label=texture2D(card,c);
+            color=mix(color,label.rgb,label.a);
+          }
+        } else {
+          float r=length(p);
+          float ring=smoothstep(.012,.016,r)*(1.-smoothstep(.022,.028,r));
+          float angle=atan(p.y,p.x)/6.2831853+.5;
+          color=mix(color,vec3(1.,.91,.68),ring*(angle<dwell?1.:.53));
+        }
+      }
+      gl_FragColor=vec4(color,1.);
+    }
+  `));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const vertices = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const pos = gl.getAttribLocation(program,"a");
+  gl.enableVertexAttribArray(pos);
+  gl.vertexAttribPointer(pos,2,gl.FLOAT,false,0,0);
+  uniform = Object.fromEntries(["photo","card","rotation","lens","markers[0]","enabled","immersive","showCard","dwell"].map(key => [key,gl.getUniformLocation(program,key)]));
+  gl.activeTexture(gl.TEXTURE0);
+  photo = texture();
+  gl.activeTexture(gl.TEXTURE1);
+  labelTexture = texture();
+  gl.uniform1i(uniform.photo,0);
+  gl.uniform1i(uniform.card,1);
+}
+let currentPicture;
+function loadArt(key) {
+  const picture = new Image();
+  currentPicture = picture;
+  artReady = false;
+  get("xr").hidden = true;
+  canvas.classList.add("loading");
+  scene.style.backgroundImage = "";
+  picture.onload = () => {
+    if (picture !== currentPicture) return;
+    scene.style.backgroundImage = `url("${picture.src}")`;
+    if (program) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,photo);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,picture);
+      gl.uniform3fv(uniform["markers[0]"],items.flatMap(item => item.dir));
+      artReady = gl.getError() === gl.NO_ERROR;
+    }
+    if (artReady) canvas.classList.remove("loading");
+    schedule();
+    checkHeadset(picture);
+  };
+  picture.onerror = () => {
+    if (picture !== currentPicture) return;
+    show("場景圖片載入失敗","可以再載入一次，也可以先查看這個角色的線索。",[
+      ["重新載入圖片",() => loadRole(key)],["查看線索",openClues],["換角色",chooseRole]
+    ]);
+  };
+  picture.src = `${key}.jpg`;
+}
+function draw(rotation,lens,immersive,coverage) {
+  gl.uniformMatrix3fv(uniform.rotation,false,rotation);
+  gl.uniform4fv(uniform.lens,lens);
+  gl.uniform4fv(uniform.enabled,items.map(item => Number(!seen.has(item.id))));
+  gl.uniform1f(uniform.immersive,Number(immersive));
+  gl.uniform1f(uniform.showCard,Number(Boolean(card)));
+  gl.uniform1f(uniform.dwell,coverage);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+}
+function flatFrame() {
+  renderRequest = 0;
+  if (session) return;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  const scale = Math.min(devicePixelRatio || 1,2);
+  const size = [Math.round(w*scale),Math.round(h*scale)];
+  if (size[0] !== latestSize[0] || size[1] !== latestSize[1]) {
+    [canvas.width,canvas.height] = size;
+    latestSize = size;
+  }
+  const vertical = 1/Math.tan(55*radians/2);
+  const horizontal = Math.min(vertical*h/w,1/Math.tan(50*radians/2));
+  const rotation = basis(yaw,pitch);
+  if (artReady) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.viewport(0,0,canvas.width,canvas.height);
+    draw(rotation,[horizontal,vertical,0,0],false,0);
+  }
+  if (!artReady) {
+    const bearing = ((yaw % (2*Math.PI))/(2*Math.PI)+1.5)%1;
+    scene.style.backgroundPosition = `${bearing*100}% ${50-pitch*25}%`;
+  }
+  for (const item of items) {
+    const z = -dot(item.dir,rotation.slice(6));
+    const x = dot(item.dir,rotation.slice(0,3))*horizontal/z;
+    const y = dot(item.dir,rotation.slice(3,6))*vertical/z;
+    const pin = item.pin;
+    pin.hidden = !active || z<=0 || Math.abs(x)>.88 || Math.abs(y)>.84;
+    if (!pin.hidden) {
+      pin.style.left = (50+50*x)+"%";
+      pin.style.top = (50-50*y)+"%";
+    }
+  }
+}
+function schedule() {
+  if (!renderRequest) renderRequest = requestAnimationFrame(flatFrame);
+}
+addEventListener("resize",schedule);
+const cardCanvas = document.createElement("canvas");
+cardCanvas.width = 1024;
+cardCanvas.height = 576;
+const ink = cardCanvas.getContext("2d");
+function writeCard(title,body,footer) {
+  ink.clearRect(0,0,1024,576);
+  ink.fillStyle = "#211b12";
+  ink.fillRect(0,0,1024,576);
+  ink.strokeStyle = "#d6ae6a";
+  ink.lineWidth = 5;
+  ink.strokeRect(12,12,1000,552);
+  ink.fillStyle = "#ffd48a";
+  ink.font = "bold 58px system-ui, sans-serif";
+  ink.fillText(title,67,122);
+  ink.fillStyle = "#fff2d7";
+  ink.font = "43px system-ui, sans-serif";
+  let line = "";
+  let row = 226;
+  for (const char of body) {
+    if (ink.measureText(line+char).width > 890) {
+      ink.fillText(line,67,row);
+      row += 65;
+      line = "";
+    }
+    line += char;
+  }
+  if (line) ink.fillText(line,67,row);
+  ink.fillStyle = "#e7be7f";
+  ink.font = "bold 33px system-ui, sans-serif";
+  ink.fillText(footer,67,505);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D,labelTexture);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,cardCanvas);
+}
+function headsetCard(title,body,footer,kind,duration) {
+  card = {kind, until:performance.now()+duration, since:performance.now()};
+  writeCard(title,body,footer);
+}
+function closeHeadsetCard() {
+  const kind = card.kind;
+  card = null;
+  target = null;
+  if (kind === "end") {
+    session.end().catch(() => {});
+  } else if (seen.size === items.length) {
+    headsetCard(endingTitle,role.ending,"按控制器扳機或等候，自動返回。","end",20000);
+  }
+}
+function revealHeadset(item) {
+  encounter(item);
+  const next = `線索 ${seen.size} / ${items.length} · ${seen.size === items.length ? "即將進入議事前提問" : "繼續找其他金色光點"}`;
+  headsetCard(item.title,item.body,next,"clue",12000);
+}
+async function checkHeadset(picture) {
+  const xr = navigator.xr;
+  if (!artReady || !isSecureContext || !xr || !window.XRWebGLLayer) return;
+  try {
+    const supported = await xr.isSessionSupported("immersive-vr");
+    if (picture === currentPicture) get("xr").hidden = !supported;
+  } catch {}
+}
+get("xr").onclick = async () => {
+  const button = get("xr");
+  button.disabled = true;
+  prepareAudio();
+  let current;
+  try {
+    current = await navigator.xr.requestSession("immersive-vr");
+    await gl.makeXRCompatible();
+    const layer = new XRWebGLLayer(current,gl,{alpha:false,antialias:false});
+    current.updateRenderState({baseLayer:layer});
+    const space = await current.requestReferenceSpace("local");
+    session = current;
+    active = true;
+    seen.clear();
+    refreshProgress();
+    current.addEventListener("end",() => {
+      session = null;
+      card = null;
+      target = null;
+      button.disabled = false;
+      schedule();
+      if (seen.size === items.length) finish();
+    },{once:true});
+    current.addEventListener("select",() => {
+      if (card && performance.now()-card.since>700) closeHeadsetCard();
+      else if (!card && target) revealHeadset(target);
+    });
+    headsetCard(role.name,"轉頭找四個金色光點。對準光點約一秒，就能打開線索。","按控制器扳機或等候，開始找線索。","intro",10000);
+    function frame(now,xrFrame) {
+      if (!session) return;
+      current.requestAnimationFrame(frame);
+      const pose = xrFrame.getViewerPose(space);
+      if (!pose) return;
+      if (card && now>=card.until) closeHeadsetCard();
+      if (!session) return;
+      const head = pose.transform.matrix;
+      const forward = [-head[8],-head[9],-head[10]];
+      let coverage = 0;
+      if (!card) {
+        let nearest = null;
+        let threshold = .9975;
+        for (const item of items) {
+          if (seen.has(item.id)) continue;
+          const similarity = dot(item.dir,forward);
+          if (similarity > threshold) {
+            nearest = item;
+            threshold = similarity;
+          }
+        }
+        if (nearest !== target) {
+          target = nearest;
+          targetSince = now;
+        }
+        if (target) {
+          coverage = clamp((now-targetSince)/1050,0,1);
+          if (coverage === 1) revealHeadset(target);
+        }
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+      for (const view of pose.views) {
+        const viewport = layer.getViewport(view);
+        gl.viewport(viewport.x,viewport.y,viewport.width,viewport.height);
+        const m = view.transform.matrix;
+        const p = view.projectionMatrix;
+        draw([m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10]],[p[0],p[5],p[8],p[9]],true,coverage);
+      }
+    }
+    current.requestAnimationFrame(frame);
+  } catch {
+    if (current) await current.end().catch(() => {});
+    button.disabled = false;
+    show("頭盔未能進入場景","可以先用目前的螢幕完成相同任務。",[
+      ["回到場景",() => panel.close()]
+    ]);
+  }
+};
+try { if (gl) initialize(); } catch (error) { console.warn(error); program = null; }
+const initialRole = new URLSearchParams(location.search).get("role");
+if (Object.hasOwn(roles,initialRole)) loadRole(initialRole);
+else chooseRole();
+schedule();
+</script>
+</html>
