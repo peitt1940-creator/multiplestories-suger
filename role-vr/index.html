@@ -23,7 +23,7 @@ header,footer{position:fixed;left:0;right:0;display:flex;gap:.55rem;align-items:
   <button id="home" type="button">回到正前方</button>
   <button id="clues" type="button">查看線索</button>
   <button id="finish" class="gold" type="button" hidden>帶著問題去議事</button>
-  <button id="xr" type="button" hidden>戴上頭盔</button>
+  <button id="xr" type="button" hidden>進入 VR</button>
 </footer>
 <dialog id="panel" class="modal" aria-labelledby="panelTitle">
   <div id="tag" class="tag"></div>
@@ -50,9 +50,7 @@ let audio;
 let latestSize = [];
 let renderRequest = 0;
 let session;
-let card;
-let target = null;
-let targetSince = 0;
+
 const radians = Math.PI / 180;
 const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const direction = (angle, rise) => [
@@ -184,9 +182,17 @@ get("roles").onclick = chooseRole;
 get("home").onclick = () => { resetView(); schedule(); canvas.focus(); };
 get("clues").onclick = openClues;
 get("finish").onclick = finish;
+function enterFlat() {
+  prepareAudio();
+  active=true;
+  panel.close();
+  canvas.focus();
+  schedule();
+}
 function intro() {
   show("先認識你的角色",role.intro,[
-    ["進入場景",() => { prepareAudio(); active = true; panel.close(); canvas.focus(); schedule(); }],
+    ["進入場景",enterFlat],
+    ["進入 VR",enterHeadset],
     ["換角色",chooseRole]
   ],{tag:role.name,hint:"拖曳畫面或使用方向鍵，找出四條線索。人物和對話是課堂模擬。"});
 }
@@ -216,8 +222,8 @@ canvas.addEventListener("keydown",event => {
   pitch = clamp(pitch+move[1],-1.38,1.38);
   schedule();
 });
-const gl = canvas.getContext("webgl",{alpha:false,xrCompatible:true});
-let program, photo, labelTexture, uniform, artReady;
+const gl = canvas.getContext("webgl",{alpha:false});
+let program, photo, uniform, artReady;
 function texture() {
   const result = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D,result);
@@ -244,38 +250,14 @@ function initialize() {
   gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`
     precision mediump float;
     varying vec2 xy;
-    uniform sampler2D photo, card;
+    uniform sampler2D photo;
     uniform mat3 rotation;
     uniform vec4 lens;
-    uniform vec3 markers[4];
-    uniform vec4 enabled;
-    uniform float immersive, showCard, dwell;
     void main() {
       vec2 p=(xy+lens.zw)/lens.xy;
       vec3 direction=normalize(rotation*vec3(p,-1.));
       vec2 uv=vec2(.5+atan(direction.x,-direction.z)/6.2831853,.5-asin(clamp(direction.y,-1.,1.))/3.14159265);
-      vec3 color=texture2D(photo,uv).rgb;
-      if(immersive>.5){
-        float m=0.;
-        for(int i=0;i<4;i++) m=max(m,dot(direction,markers[i])*enabled[i]);
-        float pin=smoothstep(.9977,.9985,m);
-        float fill=smoothstep(.9987,.9994,m);
-        color=mix(color,vec3(1.,.85,.56),pin);
-        color=mix(color,vec3(.33,.21,.10),fill);
-        if(showCard>.5){
-          vec2 c=vec2(p.x/1.13+.5,.5-p.y/.64);
-          if(c.x>0.&&c.x<1.&&c.y>0.&&c.y<1.){
-            vec4 label=texture2D(card,c);
-            color=mix(color,label.rgb,label.a);
-          }
-        } else {
-          float r=length(p);
-          float ring=smoothstep(.012,.016,r)*(1.-smoothstep(.022,.028,r));
-          float angle=atan(p.y,p.x)/6.2831853+.5;
-          color=mix(color,vec3(1.,.91,.68),ring*(angle<dwell?1.:.53));
-        }
-      }
-      gl_FragColor=vec4(color,1.);
+      gl_FragColor=texture2D(photo,uv);
     }
   `));
   gl.linkProgram(program);
@@ -287,13 +269,10 @@ function initialize() {
   const pos = gl.getAttribLocation(program,"a");
   gl.enableVertexAttribArray(pos);
   gl.vertexAttribPointer(pos,2,gl.FLOAT,false,0,0);
-  uniform = Object.fromEntries(["photo","card","rotation","lens","markers[0]","enabled","immersive","showCard","dwell"].map(key => [key,gl.getUniformLocation(program,key)]));
+  uniform = Object.fromEntries(["photo","rotation","lens"].map(key => [key,gl.getUniformLocation(program,key)]));
   gl.activeTexture(gl.TEXTURE0);
   photo = texture();
-  gl.activeTexture(gl.TEXTURE1);
-  labelTexture = texture();
   gl.uniform1i(uniform.photo,0);
-  gl.uniform1i(uniform.card,1);
 }
 let currentPicture;
 let pictureReady = false;
@@ -315,12 +294,11 @@ function loadArt(key) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,photo);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,picture);
-      gl.uniform3fv(uniform["markers[0]"],items.flatMap(item => item.dir));
       artReady = gl.getError() === gl.NO_ERROR;
     }
     if (artReady) canvas.classList.remove("loading");
     schedule();
-    checkHeadset(picture);
+    get("xr").hidden=false;
   };
   picture.onerror = () => {
     if (picture !== currentPicture) return;
@@ -331,13 +309,9 @@ function loadArt(key) {
   };
   picture.src = `${key}.jpg?v=3`;
 }
-function draw(rotation,lens,immersive,coverage) {
+function draw(rotation,lens) {
   gl.uniformMatrix3fv(uniform.rotation,false,rotation);
   gl.uniform4fv(uniform.lens,lens);
-  gl.uniform4fv(uniform.enabled,items.map(item => Number(!seen.has(item.id))));
-  gl.uniform1f(uniform.immersive,Number(immersive));
-  gl.uniform1f(uniform.showCard,Number(Boolean(card)));
-  gl.uniform1f(uniform.dwell,coverage);
   gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
 }
 function flatFrame() {
@@ -357,7 +331,7 @@ function flatFrame() {
   if (artReady) {
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0,0,canvas.width,canvas.height);
-    draw(rotation,[horizontal,vertical,0,0],false,0);
+    draw(rotation,[horizontal,vertical,0,0]);
   }
   if (!artReady) {
     const bearing = ((yaw % (2*Math.PI))/(2*Math.PI)+1.5)%1;
@@ -379,144 +353,64 @@ function schedule() {
   if (!renderRequest) renderRequest = requestAnimationFrame(flatFrame);
 }
 addEventListener("resize",schedule);
-const cardCanvas = document.createElement("canvas");
-cardCanvas.width = 1024;
-cardCanvas.height = 576;
-const ink = cardCanvas.getContext("2d");
-function writeCard(title,body,footer) {
-  ink.clearRect(0,0,1024,576);
-  ink.fillStyle = "#211b12";
-  ink.fillRect(0,0,1024,576);
-  ink.strokeStyle = "#d6ae6a";
-  ink.lineWidth = 5;
-  ink.strokeRect(12,12,1000,552);
-  ink.fillStyle = "#ffd48a";
-  ink.font = "bold 58px system-ui, sans-serif";
-  ink.fillText(title,67,122);
-  ink.fillStyle = "#fff2d7";
-  ink.font = "38px system-ui, sans-serif";
-  let line = "";
-  let row = 226;
-  for (const char of body) {
-    if (ink.measureText(line+char).width > 890) {
-      ink.fillText(line,67,row);
-      row += 58;
-      line = "";
-    }
-    line += char;
+let headsetSupported=false;
+let checkingHeadset=false;
+let headset;
+if (navigator.xr && window.isSecureContext) {
+  checkingHeadset=true;
+  navigator.xr.isSessionSupported("immersive-vr").then(supported=>{
+    headsetSupported=supported;
+    if(!supported) return;
+    return import("./headset.js?v=4").then(module=>{ headset=module; });
+  }).catch(error=>console.warn("Unable to prepare headset mode",error)).finally(()=>{
+    checkingHeadset=false;
+  });
+}
+function showHeadsetMessage(title,body) {
+  const back=active ? ["回到場景",()=>panel.close()] : ["回到角色介紹",intro];
+  show(title,body,[back]);
+}
+async function enterHeadset() {
+  if(session || get("xr").disabled) return;
+  if(checkingHeadset || !pictureReady) {
+    showHeadsetMessage("VR 還在載入","等場景載入後，再按一次「進入 VR」。");
+    return;
   }
-  if (line) ink.fillText(line,67,row);
-  ink.fillStyle = "#e7be7f";
-  ink.font = "bold 33px system-ui, sans-serif";
-  ink.fillText(footer,67,505);
-  gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D,labelTexture);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,cardCanvas);
-}
-function headsetCard(title,body,footer,kind,duration) {
-  card = {kind, until:performance.now()+duration, since:performance.now()};
-  writeCard(title,body,footer);
-}
-function closeHeadsetCard() {
-  const kind = card.kind;
-  card = null;
-  target = null;
-  if (kind === "end") {
-    session.end().catch(() => {});
-  } else if (seen.size === items.length) {
-    headsetCard(endingTitle,role.ending,"按控制器扳機或等候，自動返回。","end",20000);
+  if (!headsetSupported) {
+    showHeadsetMessage("請用頭盔內的瀏覽器開啟",
+      "這個瀏覽器目前無法進入沉浸式 VR。請在支援 WebXR 的頭盔瀏覽器開啟本頁，也可以先用螢幕探索。");
+    return;
   }
-}
-function revealHeadset(item) {
-  encounter(item);
-  const next = `線索 ${seen.size} / ${items.length} · ${seen.size === items.length ? "即將進入議事前提問" : "繼續找其他金色光點"}`;
-  headsetCard(item.title,item.body,next,"clue",18000);
-}
-async function checkHeadset(picture) {
-  const xr = navigator.xr;
-  if (!artReady || !isSecureContext || !xr || !window.XRWebGLLayer) return;
-  try {
-    const supported = await xr.isSessionSupported("immersive-vr");
-    if (picture === currentPicture) get("xr").hidden = !supported;
-  } catch {}
-}
-get("xr").onclick = async () => {
-  const button = get("xr");
-  button.disabled = true;
+  if (!headset) {
+    showHeadsetMessage("VR 模式無法載入","重新整理後可以再試一次，或先用螢幕探索。");
+    return;
+  }
+  get("xr").disabled=true;
   prepareAudio();
-  let current;
   try {
-    current = await navigator.xr.requestSession("immersive-vr");
-    await gl.makeXRCompatible();
-    const layer = new XRWebGLLayer(current,gl,{alpha:false,antialias:false});
-    current.updateRenderState({baseLayer:layer});
-    const space = await current.requestReferenceSpace("local");
-    session = current;
-    active = true;
-    seen.clear();
-    refreshProgress();
-    current.addEventListener("end",() => {
-      session = null;
-      card = null;
-      target = null;
-      button.disabled = false;
-      schedule();
-      if (seen.size === items.length) finish();
-    },{once:true});
-    current.addEventListener("select",() => {
-      if (card && performance.now()-card.since>700) closeHeadsetCard();
-      else if (!card && target) revealHeadset(target);
+    session=await navigator.xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","layers"]});
+    active=true;
+    panel.close();
+    await headset.runHeadset({
+      session,image:currentPicture,role,items,seen,onClue:encounter,endingTitle,speakingPrompt,
+      onEnd:()=>{
+        session=null;
+        get("xr").disabled=false;
+        schedule();
+        if(seen.size===items.length) finish();
+      }
     });
-    headsetCard(role.name,role.intro,"開始後對準金色光點一秒，就能打開線索。","intro",17000);
-    function frame(now,xrFrame) {
-      if (!session) return;
-      current.requestAnimationFrame(frame);
-      const pose = xrFrame.getViewerPose(space);
-      if (!pose) return;
-      if (card && now>=card.until) closeHeadsetCard();
-      if (!session) return;
-      const head = pose.transform.matrix;
-      const forward = [-head[8],-head[9],-head[10]];
-      let coverage = 0;
-      if (!card) {
-        let nearest = null;
-        let threshold = .9975;
-        for (const item of items) {
-          if (seen.has(item.id)) continue;
-          const similarity = dot(item.dir,forward);
-          if (similarity > threshold) {
-            nearest = item;
-            threshold = similarity;
-          }
-        }
-        if (nearest !== target) {
-          target = nearest;
-          targetSince = now;
-        }
-        if (target) {
-          coverage = clamp((now-targetSince)/1050,0,1);
-          if (coverage === 1) revealHeadset(target);
-        }
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
-      for (const view of pose.views) {
-        const viewport = layer.getViewport(view);
-        gl.viewport(viewport.x,viewport.y,viewport.width,viewport.height);
-        const m = view.transform.matrix;
-        const p = view.projectionMatrix;
-        draw([m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10]],[p[0],p[5],p[8],p[9]],true,coverage);
-      }
-    }
-    current.requestAnimationFrame(frame);
-  } catch {
-    if (current) await current.end().catch(() => {});
-    button.disabled = false;
-    show("頭盔未能進入場景","可以先用目前的螢幕完成相同任務。",[
-      ["回到場景",() => panel.close()]
-    ]);
+  } catch(error) {
+    console.warn("Unable to start immersive VR",error);
+    if(session) await session.end().catch(()=>{});
+    session=null;
+    get("xr").disabled=false;
+    schedule();
+    showHeadsetMessage("頭盔未能進入 VR",
+      "請確認頭盔瀏覽器允許進入沉浸式模式。你也可以先用螢幕完成探索。");
   }
-};
+}
+get("xr").onclick=enterHeadset;
 try { if (gl) initialize(); } catch (error) { console.warn(error); program = null; }
 const initialRole = new URLSearchParams(location.search).get("role");
 if (Object.hasOwn(roles,initialRole)) loadRole(initialRole);
