@@ -5,8 +5,16 @@ var StoryModel=(function(){
  function list(a){return Array.isArray(a)?a:[]}
  function ids(a){return Array.from(new Set(list(a).map(function(x){return String(x).slice(0,120)}))).slice(0,100)}
  function str(x,n){return String(x==null?'':x).slice(0,n||3000)}
+ // Opening settings travel inside the existing intro string so GAS v2.3 can
+ // round-trip them without a schema change. Legacy plain introductions remain valid.
+ var defaultHowToPlay='1. 選擇一個身分，陪他走過三個章節。\n2. 閱讀情境，選擇想採取的行動。\n3. 看見結果後繼續故事，也可查看真實歷史。\n4. 完成後回看自己的選擇，再換身分體驗。';
+ function opening(d){
+  var raw=str(d&&d.intro,16000);try{var x=JSON.parse(raw);if(x&&x.$sugarOpening===1&&typeof x.story==='string'&&typeof x.howToPlay==='string')return{story:x.story,howToPlay:x.howToPlay,structured:true}}catch(_){}
+  return{story:raw,howToPlay:defaultHowToPlay,structured:false};
+ }
+ function packOpening(story,howToPlay){return JSON.stringify({$sugarOpening:1,story:String(story||''),howToPlay:String(howToPlay||'')})}
  function clean(type,d,teacher,old){
-  d=d||{};var r={},fields={info:['title','intro','disclaimer','imageId'],chapter:['title','intro','imageId'],role:['name','job','background','want','worry','imageId'],relationship:['from','to','label','description'],node:['chapterId','kind','title','text','response','next','imageId','originMaterialId'],source:['title','fact','fiction','url','imageId','ownerNodeId'],material:['who','stage','action','reason','prediction','setting'],comment:['text','targetId']};
+  d=d||{};if(type==='info'&&String(d.intro||'').length>8000)throw Error('開場故事與玩法合計過長，請縮短後再儲存。');var r={},fields={info:['title','intro','disclaimer','imageId'],chapter:['title','intro','imageId'],role:['name','job','background','want','worry','imageId'],relationship:['from','to','label','description'],node:['chapterId','kind','title','text','response','next','imageId','originMaterialId'],source:['title','fact','fiction','url','imageId','ownerNodeId'],material:['who','stage','action','reason','prediction','setting'],comment:['text','targetId']};
   if(type==='layout'){r.positions={};Object.keys(d.positions||{}).slice(0,400).forEach(function(id){if(!/^[\w-]{1,120}$/.test(id))return;var p=d.positions[id];r.positions[id]={x:Math.max(0,Math.min(20000,Number(p.x)||0)),y:Math.max(0,Math.min(20000,Number(p.y)||0))}});return r}
   if(!fields[type])throw Error('無法儲存這種卡片。');
   fields[type].forEach(function(k){r[k]=str(d[k],['text','intro','fact','fiction','background','description'].indexOf(k)>=0?8000:2000)});
@@ -22,7 +30,7 @@ var StoryModel=(function(){
  function chapters(es){return es.filter(function(e){return !e.deleted&&e.type==='chapter'}).sort(function(a,b){return a.data.order-b.data.order||a.id.localeCompare(b.id)})}
  function validate(es){
   var alive=es.filter(function(e){return !e.deleted}),by={},errors=[],warnings=[],roles=alive.filter(function(e){return e.type==='role'}),chs=chapters(alive),info=alive.find(function(e){return e.type==='info'}),allReached={};alive.forEach(function(e){by[e.id]=e});
-  if(!info||!info.data.title||!info.data.intro)errors.push('完整作品的名稱與共同說明還沒寫好。');if(!roles.length)errors.push('至少建立一位玩家可以選的角色。');if(!chs.length)errors.push('請先建立章節。');
+  if(!info||!info.data.title||!opening(info.data).story.trim())errors.push('請補上完整作品名稱與開場故事。');if(!roles.length)errors.push('至少建立一位玩家可以選的角色。');if(!chs.length)errors.push('請先建立章節。');
   roles.forEach(function(r){if(!r.data.name||!r.data.job||!r.data.background)errors.push('人物「'+(r.data.name||'未命名')+'」需要姓名、職業與背景。')});
   alive.forEach(function(e){var d=e.data;if(d.imageId&&(!by[d.imageId]||by[d.imageId].type!=='asset'))errors.push('「'+(d.title||d.name||'卡片')+'」的圖片不存在。');list(d.sourceIds).forEach(function(id){if(!by[id]||by[id].type!=='source'||!by[id].data.approved)errors.push('「'+(d.title||d.name||'卡片')+'」引用的真實對照卡尚未由教師確認。')});if(e.type==='relationship'&&(!by[d.from]||by[d.from].type!=='role'||!by[d.to]||by[d.to].type!=='role'||d.from===d.to))errors.push('有一條人物關係尚未指定兩位不同人物。')});
   chs.forEach(function(ch){var d=ch.data,nodes=alive.filter(function(e){return e.type==='node'&&e.data.chapterId===ch.id}),nb={},canEnd={},reached={};nodes.forEach(function(n){nb[n.id]=n;if(n.data.kind==='ending')canEnd[n.id]=true});
@@ -60,6 +68,7 @@ var StoryModel=(function(){
  function visit(id,path,anc){if(!by[id])return{kind:'missing',id:id};if(seen[id])return{kind:anc.indexOf(id)>=0?'loop':'reference',id:id};seen[id]=true;paths[id]=path.slice();var n={kind:'node',id:id,branches:[]};edges(by[id]).forEach(function(e,i){var key='edge:'+id+':'+e.key;n.branches.push({key:key,index:i,label:e.label,result:e.result||'',early:e.early,target:e.target,child:visit(e.target,path.concat([id,key]),anc.concat([id]))})});return n;}
  entries.forEach(function(id){if(!seen[id])roots.push(visit(id,[],[]))});nodes.filter(function(n){return !incoming[n.id]}).forEach(function(n){if(!seen[n.id])floating.push(visit(n.id,[],[]))});nodes.forEach(function(n){if(!seen[n.id])floating.push(visit(n.id,[],[]))});return{roots:roots,floating:floating,paths:paths};
  }
- return{storyTree:storyTree,stripTemplate:stripTemplate,copy:copy,clean:clean,edges:edges,chapters:chapters,validate:validate,seed:seed,chapterSeed:chapterSeed,publicEntities:publicEntities,adaptLegacy:adaptLegacy};
+ return{opening:opening,packOpening:packOpening,defaultHowToPlay:defaultHowToPlay,storyTree:storyTree,stripTemplate:stripTemplate,copy:copy,clean:clean,edges:edges,chapters:chapters,validate:validate,seed:seed,chapterSeed:chapterSeed,publicEntities:publicEntities,adaptLegacy:adaptLegacy};
 })();
 if(typeof module!=='undefined')module.exports=StoryModel;
+
